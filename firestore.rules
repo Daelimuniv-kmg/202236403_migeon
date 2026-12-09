@@ -1,0 +1,82 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return request.auth.token.email_verified == true;
+    }
+
+    function isValidLostItem(data) {
+      return data is map &&
+        data.keys().hasAll(['name', 'category', 'foundLocation', 'status', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'category', 'foundLocation', 'status', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+        data.foundLocation is string && data.foundLocation.size() >= 1 && data.foundLocation.size() <= 120 &&
+        data.status is string && data.status in ['보관중', '반환 완료'] &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /lostItems/{itemId} {
+      allow get: if isSignedIn() &&
+        isValidId(itemId) &&
+        existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn() &&
+        resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isVerifiedEmail() &&
+        isValidId(itemId) &&
+        isValidLostItem(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == '보관중' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isVerifiedEmail() &&
+        isValidId(itemId) &&
+        isValidLostItem(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().status == '보관중' &&
+            incoming().status == '반환 완료' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn() &&
+        isVerifiedEmail() &&
+        isValidId(itemId) &&
+        existing().ownerId == request.auth.uid;
+    }
+  }
+}
